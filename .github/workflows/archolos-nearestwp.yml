@@ -1,0 +1,52 @@
+name: Archolos nearest waypoint fix
+
+on:
+  push:
+    branches:
+      - 'archolos/nearestwp'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLVM_MINGW_VERSION: "20260908"
+  LLVM_MINGW_DIR: llvm-mingw-20260908-ucrt-macos-universal
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Cache LLVM-MinGW
+        id: cache-llvm-mingw
+        uses: actions/cache@v5
+        with:
+          key: llvm-mingw-${{ env.LLVM_MINGW_VERSION }}-macos
+          path: ./toolchains/${{ env.LLVM_MINGW_DIR }}
+
+      - name: Install LLVM-MinGW
+        if: steps.cache-llvm-mingw.outputs.cache-hit != 'true'
+        run: |
+          curl -SL https://github.com/mstorsjo/llvm-mingw/releases/download/${{ env.LLVM_MINGW_VERSION }}/${{ env.LLVM_MINGW_DIR }}.tar.xz > ./llvm.tar.xz
+          mkdir -p ./toolchains
+          tar -xf ./llvm.tar.xz -C ./toolchains
+          rm ./llvm.tar.xz
+
+      - name: Build
+        run: |
+          export PATH="$PATH:$GITHUB_WORKSPACE/toolchains/${{ env.LLVM_MINGW_DIR }}/bin"
+          mkdir -p out
+          i686-w64-mingw32-clang -O2 -Wall -Wextra -msse2 -mfpmath=sse -shared -static -o out/ArcholosNearestWP.dll archolos/nearestwp.c -Wl,--file-alignment=4096
+          i686-w64-mingw32-objdump -d --no-show-raw-insn out/ArcholosNearestWP.dll > out/ArcholosNearestWP.asm
+          i686-w64-mingw32-objdump -p out/ArcholosNearestWP.dll | grep -E 'DLL Name|ImageBase' || true
+          if grep -E '\s(fld|fstp|fadd|fsub|fcom|fnstsw)' out/ArcholosNearestWP.asm | head -3 | grep -q .; then echo "note: x87 instructions present somewhere in the DLL"; fi
+          ls -la out
+
+      - name: Upload
+        uses: actions/upload-artifact@v6
+        with:
+          name: archolos-nearestwp
+          path: out
