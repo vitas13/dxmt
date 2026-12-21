@@ -18,6 +18,14 @@ env:
 jobs:
   clang-x86:
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: lto
+            meson_args: -Db_lto=true
+          - variant: lto-sse42
+            meson_args: -Db_lto=true -Dc_args=-msse4.2 -Dcpp_args=-msse4.2
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -64,7 +72,7 @@ jobs:
         run: |
           export PATH="$PATH:$GITHUB_WORKSPACE/toolchains/${{ env.LLVM_MINGW_DIR }}/bin"
           i686-w64-mingw32-gcc --version
-          meson setup --cross-file build-win32.txt -Dwine_install_path=toolchains/wine build --buildtype release --prefix $(pwd)/install --strip
+          meson setup --cross-file build-win32.txt -Dwine_install_path=toolchains/wine ${{ matrix.meson_args }} build --buildtype release --prefix $(pwd)/install --strip
           meson compile -C build
           meson install -C build
           mkdir -p install/symbols
@@ -74,55 +82,5 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v6
         with:
-          name: clang-release-x86-windows-cross
-          path: install
-
-  gcc-x86:
-    runs-on: macos-15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: true
-
-      - name: Cache Wine
-        id: cache-wine
-        uses: actions/cache@v5
-        with:
-          key: wine-x86_64-${{ env.WINE_VERSION }}-macos
-          path: ./toolchains/wine
-
-      - name: Install Wine
-        if: steps.cache-wine.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ./toolchains/wine
-          curl -SL ${{ env.WINE_URL }} > ./wine.tar.gz
-          tar -zxf ./wine.tar.gz -C ./toolchains/wine
-          rm ./wine.tar.gz
-
-      - name: Install mingw-w64
-        uses: tecolicom/actions-use-homebrew-tools@v1
-        with:
-          tools: mingw-w64
-
-      - name: Select Xcode Version
-        run: sudo xcode-select -s /Applications/Xcode_16.1.app
-
-      - name: Install Meson
-        run: pip3 install meson==1.10.0 --break-system-packages
-
-      - name: Build WoW64
-        run: |
-          i686-w64-mingw32-gcc --version
-          meson setup --cross-file build-win32.txt -Dwine_install_path=toolchains/wine build --buildtype release --prefix $(pwd)/install --strip
-          meson compile -C build
-          meson install -C build
-          mkdir -p install/symbols
-          for f in $(find build -name '*.dll'); do i686-w64-mingw32-nm -n --demangle "$f" > "install/symbols/$(basename "$f").sym"; done
-          ls -la install/symbols
-
-      - name: Upload
-        uses: actions/upload-artifact@v6
-        with:
-          name: gcc-release-x86-windows-cross
+          name: clang-release-x86-${{ matrix.variant }}
           path: install
