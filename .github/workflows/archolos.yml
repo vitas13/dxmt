@@ -22,10 +22,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - variant: plain
+            meson_args: -Db_lto=false
+          - variant: stats
+            meson_args: -Db_lto=false -Dcpp_args=-DDXMT_ARCHOLOS_STATS
           - variant: lto
             meson_args: -Db_lto=true
-          - variant: lto-sse42
-            meson_args: -Db_lto=true -Dc_args=-msse4.2 -Dcpp_args=-msse4.2
     steps:
       - name: Checkout
         uses: actions/checkout@v6
