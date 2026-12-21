@@ -67,6 +67,9 @@ jobs:
           meson setup --cross-file build-win32.txt -Dwine_install_path=toolchains/wine build --buildtype release --prefix $(pwd)/install --strip
           meson compile -C build
           meson install -C build
+          mkdir -p install/symbols
+          for f in $(find build -name '*.dll'); do i686-w64-mingw32-nm -n --demangle "$f" > "install/symbols/$(basename "$f").sym"; done
+          ls -la install/symbols
 
       - name: Upload
         uses: actions/upload-artifact@v6
@@ -114,6 +117,9 @@ jobs:
           meson setup --cross-file build-win32.txt -Dwine_install_path=toolchains/wine build --buildtype release --prefix $(pwd)/install --strip
           meson compile -C build
           meson install -C build
+          mkdir -p install/symbols
+          for f in $(find build -name '*.dll'); do i686-w64-mingw32-nm -n --demangle "$f" > "install/symbols/$(basename "$f").sym"; done
+          ls -la install/symbols
 
       - name: Upload
         uses: actions/upload-artifact@v6
