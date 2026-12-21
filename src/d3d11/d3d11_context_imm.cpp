@@ -26,6 +26,7 @@ template <>
 template <CommandWithContext<ArgumentEncodingContext> cmd>
 void
 ImmediateContextBase::EmitST(cmd &&fn) {
+  DXMT_STAT(emits);
   CommandChunk *chk = ctx_state.cmd_queue.CurrentChunk();
   chk->emitcc(std::forward<cmd>(fn));
 }
@@ -34,6 +35,7 @@ template <>
 template <CommandWithContext<ArgumentEncodingContext> cmd>
 void
 ImmediateContextBase::EmitOP(cmd &&fn) {
+  DXMT_STAT(emits);
   CommandChunk *chk = ctx_state.cmd_queue.CurrentChunk();
   chk->emitcc(std::forward<cmd>(fn));
   ctx_state.has_dirty_op_since_last_event = true;
@@ -143,6 +145,7 @@ public:
   STDMETHODCALLTYPE
   Map(ID3D11Resource *pResource, UINT Subresource, D3D11_MAP MapType, UINT MapFlags,
       D3D11_MAPPED_SUBRESOURCE *pMappedResource) override {
+    DXMT_STAT(maps);
     std::lock_guard<d3d11_device_mutex> lock(mutex);
 
     if (unlikely(!pResource))

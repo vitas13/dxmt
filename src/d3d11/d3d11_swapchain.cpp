@@ -1,4 +1,5 @@
 #include "d3d11_swapchain.hpp"
+#include "d3d11_stats.hpp"
 #include "com/com_guid.hpp"
 #include "config/config.hpp"
 #include "d3d11_private.h"
@@ -747,6 +748,7 @@ public:
 
   HRESULT
   PresentBase(UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS *pPresentParameters) {
+    DXMT_STAT_PRESENT();
     if (SyncInterval > 4)
       return DXGI_ERROR_INVALID_CALL;
 

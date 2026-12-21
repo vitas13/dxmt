@@ -31,6 +31,7 @@
 #include "d3d11_device.hpp"
 #include "d3d11_pipeline.hpp"
 #include "d3d11_query.hpp"
+#include "d3d11_stats.hpp"
 #include "dxmt_buffer.hpp"
 #include "dxmt_context.hpp"
 #include "dxmt_format.hpp"
@@ -1196,6 +1197,7 @@ public:
       ID3D11Resource *pDstResource, UINT DstSubresource, const D3D11_BOX *pDstBox, const void *pSrcData,
       UINT SrcRowPitch, UINT SrcDepthPitch, UINT CopyFlags
   ) override {
+    DXMT_STAT(update_subresource);
     std::lock_guard<mutex_t> lock(mutex);
 
     if (!pDstResource)
@@ -1920,9 +1922,18 @@ public:
   IASetInputLayout(ID3D11InputLayout *pInputLayout) override {
     std::lock_guard<mutex_t> lock(mutex);
 
+    DXMT_STAT(layout_calls);
     if (auto expected = com_cast<IMTLD3D11InputLayout>(pInputLayout)) {
+      if (state_.InputAssembler.InputLayout.ptr() == expected.ptr()) {
+        DXMT_STAT(layout_skipped);
+        return;
+      }
       state_.InputAssembler.InputLayout = std::move(expected);
     } else {
+      if (!state_.InputAssembler.InputLayout) {
+        DXMT_STAT(layout_skipped);
+        return;
+      }
       state_.InputAssembler.InputLayout = nullptr;
     }
     InvalidateRenderPipeline();
@@ -1965,15 +1976,22 @@ public:
   IASetIndexBuffer(ID3D11Buffer *pIndexBuffer, DXGI_FORMAT Format, UINT Offset) override {
     std::lock_guard<mutex_t> lock(mutex);
 
+    DXMT_STAT(ib_calls);
     auto pBuffer = GetResourceCommon(pIndexBuffer);
     if (pBuffer && (pBuffer->bindFlags() & D3D11_BIND_INDEX_BUFFER) && ValidateIAHazard(pBuffer)) {
-      state_.InputAssembler.IndexBuffer = pBuffer;
-      EmitST([buffer = state_.InputAssembler.IndexBuffer->buffer()](ArgumentEncodingContext &enc) mutable {
-        enc.bindIndexBuffer(forward_rc(buffer));
-      });
-    } else {
+      if (state_.InputAssembler.IndexBuffer.ptr() != pBuffer) {
+        state_.InputAssembler.IndexBuffer = pBuffer;
+        EmitST([buffer = state_.InputAssembler.IndexBuffer->buffer()](ArgumentEncodingContext &enc) mutable {
+          enc.bindIndexBuffer(forward_rc(buffer));
+        });
+      } else {
+        DXMT_STAT(ib_skipped);
+      }
+    } else if (state_.InputAssembler.IndexBuffer) {
       state_.InputAssembler.IndexBuffer = nullptr;
       EmitST([](ArgumentEncodingContext &enc) { enc.bindIndexBuffer({}); });
+    } else {
+      DXMT_STAT(ib_skipped);
     }
     state_.InputAssembler.IndexBufferFormat = Format;
     state_.InputAssembler.IndexBufferOffset = Offset;
@@ -2985,13 +3003,15 @@ public:
         should_invalidate_pipeline = true;
       }
     }
-    if (BlendFactor) {
-      memcpy(state_.OutputMerger.BlendFactor, BlendFactor, sizeof(float[4]));
+    DXMT_STAT(blend_calls);
+    FLOAT next_blend_factor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (BlendFactor)
+      memcpy(next_blend_factor, BlendFactor, sizeof(float[4]));
+    if (memcmp(state_.OutputMerger.BlendFactor, next_blend_factor, sizeof(float[4])) != 0) {
+      memcpy(state_.OutputMerger.BlendFactor, next_blend_factor, sizeof(float[4]));
+      dirty_state.set(DirtyState::BlendFactorAndStencilRef);
     } else {
-      state_.OutputMerger.BlendFactor[0] = 1.0f;
-      state_.OutputMerger.BlendFactor[1] = 1.0f;
-      state_.OutputMerger.BlendFactor[2] = 1.0f;
-      state_.OutputMerger.BlendFactor[3] = 1.0f;
+      DXMT_STAT(blend_skipped);
     }
     if (state_.OutputMerger.SampleMask != SampleMask) {
       state_.OutputMerger.SampleMask = SampleMask;
@@ -3000,7 +3020,6 @@ public:
     if (should_invalidate_pipeline) {
       InvalidateRenderPipeline();
     }
-    dirty_state.set(DirtyState::BlendFactorAndStencilRef);
   }
   void
   STDMETHODCALLTYPE
@@ -3027,11 +3046,16 @@ public:
   OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
     std::lock_guard<mutex_t> lock(mutex);
 
+    DXMT_STAT(dss_calls);
+    IMTLD3D11DepthStencilState *next_state = nullptr;
     if (auto expected = com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState)) {
-      state_.OutputMerger.DepthStencilState = expected.ptr();
-    } else {
-      state_.OutputMerger.DepthStencilState = nullptr;
+      next_state = expected.ptr();
     }
+    if (state_.OutputMerger.DepthStencilState == next_state && state_.OutputMerger.StencilRef == StencilRef) {
+      DXMT_STAT(dss_skipped);
+      return;
+    }
+    state_.OutputMerger.DepthStencilState = next_state;
     state_.OutputMerger.StencilRef = StencilRef;
     dirty_state.set(DirtyState::DepthStencilState);
   }
@@ -3413,6 +3437,10 @@ public:
         D3D11_ASSERT(0 && "unexpected shader object");
       }
     } else {
+      if (!ShaderStage.Shader) {
+        DXMT_STAT(shader_null_skipped);
+        return;
+      }
       ShaderStage.Shader = nullptr;
     }
 
@@ -3735,19 +3763,27 @@ public:
       if (pVertexBuffer && (pVertexBuffer->bindFlags() & D3D11_BIND_VERTEX_BUFFER) && ValidateIAHazard(pVertexBuffer)) {
         bool replaced = false;
         auto &entry = VertexBuffers.bind(slot, {pVertexBuffer}, replaced, !pVertexBuffer->hazardsFree());
+        DXMT_STAT(vb_slots);
         if (!replaced) {
+          bool changed = false;
           if (pStrides && pStrides[slot - StartSlot] != entry.Stride) {
             VertexBuffers.set_dirty(slot);
             entry.Stride = pStrides[slot - StartSlot];
+            changed = true;
           }
           if (pOffsets && pOffsets[slot - StartSlot] != entry.Offset) {
             VertexBuffers.set_dirty(slot);
             entry.Offset = pOffsets[slot - StartSlot];
+            changed = true;
           }
-          EmitST([=, offset = entry.Offset,
-                stride = entry.Stride](ArgumentEncodingContext &enc) mutable {
-            enc.bindVertexBufferOffset(slot, offset, stride);
-          });
+          if (changed) {
+            EmitST([=, offset = entry.Offset,
+                  stride = entry.Stride](ArgumentEncodingContext &enc) mutable {
+              enc.bindVertexBufferOffset(slot, offset, stride);
+            });
+          } else {
+            DXMT_STAT(vb_skipped);
+          }
           continue;
         }
         if (pStrides) {
@@ -4439,6 +4475,7 @@ public:
         state_.StreamOutput.Targets.set_dirty();
     }
     state_.OutputMerger.UAVs.set_dirty();
+    DXMT_STAT(passes);
     dirty_state.set(
         DirtyState::BlendFactorAndStencilRef, DirtyState::RasterizerState, DirtyState::DepthStencilState,
         DirtyState::Viewport, DirtyState::Scissors
@@ -4826,6 +4863,7 @@ public:
 
     MTLCompiledGraphicsPipeline *pipeline;
 
+    DXMT_STAT(pipeline_builds);
     MTL_GRAPHICS_PIPELINE_DESC pipelineDesc;
     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
 
@@ -4857,6 +4895,7 @@ public:
   template <bool IndexedDraw>
   DrawCallStatus
   PreDraw() {
+    DXMT_STAT(draws);
     DrawCallStatus status;
     if constexpr (IndexedDraw) {
       if (!state_.InputAssembler.IndexBuffer)
